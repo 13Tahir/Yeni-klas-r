@@ -2,112 +2,79 @@ package handlers
 
 import (
 	"golearn/database"
+	"golearn/middleware"
 	"golearn/models"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
-// In a real application, this should be an environment variable
-var jwtSecretKey = []byte("golearn_super_secret_key")
+type RegisterInput struct {
+	Name     string `json:"name" binding:"required"`
+	Email    string `json:"email" binding:"required,email"`
+	Password string `json:"password" binding:"required,min=6"`
+	Role     string `json:"role"`
+}
 
-// Credentials represents the login request payload
-type Credentials struct {
-	Email    string `json:"email" binding:"required"`
+type LoginInput struct {
+	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required"`
 }
 
-// Register handles user registration
 func Register(c *gin.Context) {
-	var user models.User
-
-	// Parse JSON payload
-	if err := c.ShouldBindJSON(&user); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload or missing fields"})
+	var input RegisterInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	// Check if user already exists
-	var existingUser models.User
-	if err := database.DB.Where("email = ?", user.Email).First(&existingUser).Error; err == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "User with this email already exists"})
-		return
+	if input.Role == "" {
+		input.Role = "student"
 	}
-
-	// Hash password
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(user.Password), bcrypt.DefaultCost)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
-		return
+	hash, _ := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	user := models.User{
+		Name:     input.Name,
+		Email:    input.Email,
+		Password: string(hash),
+		Role:     input.Role,
 	}
-	user.Password = string(hashedPassword)
-
-	// Determine role (default to student if not provided or invalid)
-	if user.Role != "teacher" {
-		user.Role = "student"
-	}
-
-	// Save the user
 	if err := database.DB.Create(&user).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create user"})
+		c.JSON(http.StatusConflict, gin.H{"error": "Bu e-posta zaten kayıtlı"})
 		return
 	}
-
-	// Return response without exposing the password
+	token, _ := middleware.GenerateToken(user.ID, user.Role)
 	c.JSON(http.StatusCreated, gin.H{
-		"message": "User registered successfully",
-		"user": models.UserResponse{
-			ID:        user.ID,
-			Name:      user.Name,
-			Email:     user.Email,
-			Role:      user.Role,
-			CreatedAt: user.CreatedAt,
+		"message": "Kayıt başarılı",
+		"token":   token,
+		"user": gin.H{
+			"id": user.ID, "name": user.Name,
+			"email": user.Email, "role": user.Role,
 		},
 	})
 }
 
-// Login handles user authentication and issues a JWT token
 func Login(c *gin.Context) {
-	var creds Credentials
-
-	if err := c.ShouldBindJSON(&creds); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload or missing fields"})
+	var input LoginInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
 	var user models.User
-	// Find user by email
-	if err := database.DB.Where("email = ?", creds.Email).First(&user).Error; err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
+	if err := database.DB.Where("email = ?", input.Email).First(&user).Error; err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "E-posta veya şifre hatalı"})
 		return
 	}
-
-	// Compare hashed password
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(creds.Password)); err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(input.Password)); err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "E-posta veya şifre hatalı"})
 		return
 	}
-
-	// Create JWT token and set claims
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"user_id": user.ID,
-		"role":    user.Role,
-		"exp":     time.Now().Add(24 * time.Hour).Unix(),
-	})
-
-	// Sign the token with the secret key
-	tokenString, err := token.SignedString(jwtSecretKey)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate authentication token"})
-		return
-	}
-
-	// Return succesful response
+	token, _ := middleware.GenerateToken(user.ID, user.Role)
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Login successful",
-		"token":   tokenString,
+		"message": "Giriş başarılı",
+		"token":   token,
+		"user": gin.H{
+			"id": user.ID, "name": user.Name,
+			"email": user.Email, "role": user.Role,
+		},
 	})
 }

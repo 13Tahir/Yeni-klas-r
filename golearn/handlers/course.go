@@ -9,133 +9,79 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type CourseInput struct {
-	Title       string `json:"title" binding:"required"`
-	Description string `json:"description"`
-	IsPublished bool   `json:"is_published"`
-}
-
-func CreateCourse(c *gin.Context) {
-	var input CourseInput
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload"})
-		return
-	}
-
-	// Pull teacher ID from JWT context
-	teacherID, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
-		return
-	}
-
-	course := models.Course{
-		Title:       input.Title,
-		Description: input.Description,
-		IsPublished: input.IsPublished,
-		TeacherID:   teacherID.(uint),
-	}
-
-	if err := database.DB.Create(&course).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create course"})
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{"message": "Course created successfully", "course": course})
-}
-
 func GetCourses(c *gin.Context) {
 	var courses []models.Course
-	if err := database.DB.Find(&courses).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch courses"})
-		return
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
+	category := c.Query("category")
+	sort := c.DefaultQuery("sort", "created_at desc")
+	offset := (page - 1) * limit
+
+	query := database.DB.Preload("Teacher")
+	if category != "" {
+		query = query.Where("category = ?", category)
 	}
-	c.JSON(http.StatusOK, courses)
+
+	var total int64
+	query.Model(&models.Course{}).Count(&total)
+
+	query.Order(sort).Offset(offset).Limit(limit).Find(&courses)
+	c.JSON(http.StatusOK, gin.H{
+		"data":  courses,
+		"page":  page,
+		"limit": limit,
+		"total": total,
+	})
 }
 
 func GetCourse(c *gin.Context) {
-	idParam := c.Param("id")
-	courseID, err := strconv.Atoi(idParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid course ID"})
-		return
-	}
-
 	var course models.Course
-	// Preload Lessons array inside Course response
-	if err := database.DB.Preload("Lessons").First(&course, courseID).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Course not found"})
+	if err := database.DB.Preload("Teacher").Preload("Lessons").First(&course, c.Param("id")).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Kurs bulunamadı"})
 		return
 	}
-
 	c.JSON(http.StatusOK, course)
 }
 
-func UpdateCourse(c *gin.Context) {
-	idParam := c.Param("id")
-	courseID, err := strconv.Atoi(idParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid course ID"})
-		return
-	}
-
+func CreateCourse(c *gin.Context) {
 	var course models.Course
-	if err := database.DB.First(&course, courseID).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Course not found"})
+	if err := c.ShouldBindJSON(&course); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	userID := c.GetUint("user_id")
+	course.TeacherID = userID
+	database.DB.Create(&course)
+	c.JSON(http.StatusCreated, course)
+}
 
-	// Make sure the logged-in user is the teacher of this specific course
-	teacherID, _ := c.Get("user_id")
-	if course.TeacherID != teacherID.(uint) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "You do not have permission to update this course"})
+func UpdateCourse(c *gin.Context) {
+	var course models.Course
+	if err := database.DB.First(&course, c.Param("id")).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Kurs bulunamadı"})
 		return
 	}
-
-	var input CourseInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload"})
+	userID := c.GetUint("user_id")
+	if course.TeacherID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Bu kursu sadece sahibi düzenleyebilir"})
 		return
 	}
-
-	course.Title = input.Title
-	course.Description = input.Description
-	course.IsPublished = input.IsPublished
-
-	if err := database.DB.Save(&course).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update course"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "Course updated successfully", "course": course})
+	c.ShouldBindJSON(&course)
+	database.DB.Save(&course)
+	c.JSON(http.StatusOK, course)
 }
 
 func DeleteCourse(c *gin.Context) {
-	idParam := c.Param("id")
-	courseID, err := strconv.Atoi(idParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid course ID"})
-		return
-	}
-
 	var course models.Course
-	if err := database.DB.First(&course, courseID).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Course not found"})
+	if err := database.DB.First(&course, c.Param("id")).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Kurs bulunamadı"})
 		return
 	}
-
-	// Authorization check again
-	teacherID, _ := c.Get("user_id")
-	if course.TeacherID != teacherID.(uint) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "You do not have permission to delete this course"})
+	userID := c.GetUint("user_id")
+	if course.TeacherID != userID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Bu kursu sadece sahibi silebilir"})
 		return
 	}
-
-	if err := database.DB.Delete(&course).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete course"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"message": "Course deleted successfully"})
+	database.DB.Delete(&course)
+	c.JSON(http.StatusOK, gin.H{"message": "Kurs silindi"})
 }

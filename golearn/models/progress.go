@@ -3,9 +3,9 @@ package models
 import "gorm.io/gorm"
 
 type Progress struct {
-	gorm.Model
-	UserID    uint `gorm:"not null" json:"user_id"`
-	CourseID  uint `gorm:"not null" json:"course_id"`
-	LessonID  uint `gorm:"not null" json:"lesson_id"`
-	IsCompleted bool `gorm:"default:false" json:"is_completed"`
+    gorm.Model
+    UserID    uint `json:"user_id"`
+    LessonID  uint `json:"lesson_id"`
+    CourseID  uint `json:"course_id"`
+    Completed bool `json:"completed" gorm:"default:false"`
 }

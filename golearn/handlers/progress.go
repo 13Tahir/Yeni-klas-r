@@ -4,92 +4,63 @@ import (
 	"golearn/database"
 	"golearn/models"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
 
-type ProgressInput struct {
-	CourseID    uint `json:"course_id" binding:"required"`
-	LessonID    uint `json:"lesson_id" binding:"required"`
-	IsCompleted bool `json:"is_completed"`
+func CompleteLesson(c *gin.Context) {
+	userID := c.GetUint("user_id")
+	var lesson models.Lesson
+	if err := database.DB.First(&lesson, c.Param("id")).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Ders bulunamadı"})
+		return
+	}
+	progress := models.Progress{
+		UserID:    userID,
+		LessonID:  lesson.ID,
+		CourseID:  lesson.CourseID,
+		Completed: true,
+	}
+	database.DB.Where("user_id = ? AND lesson_id = ?", userID, lesson.ID).
+		FirstOrCreate(&progress)
+	progress.Completed = true
+	database.DB.Save(&progress)
+	c.JSON(http.StatusOK, gin.H{"message": "Ders tamamlandı"})
 }
 
-func UpdateProgress(c *gin.Context) {
-	var input ProgressInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload"})
-		return
+func GetProgress(c *gin.Context) {
+	userID := c.GetUint("user_id")
+
+	type CourseProgress struct {
+		CourseID    uint    `json:"course_id"`
+		CourseTitle string  `json:"course_title"`
+		Total       int     `json:"total_lessons"`
+		Completed   int     `json:"completed_lessons"`
+		Percent     float64 `json:"percent"`
 	}
 
-	studentID, _ := c.Get("user_id")
+	var courses []models.Course
+	database.DB.Find(&courses)
 
-	var progress models.Progress
-	err := database.DB.Where("user_id = ? AND lesson_id = ?", studentID.(uint), input.LessonID).First(&progress).Error
-	
-	if err != nil {
-		// New Progress Record
-		progress = models.Progress{
-			UserID:      studentID.(uint),
-			CourseID:    input.CourseID,
-			LessonID:    input.LessonID,
-			IsCompleted: input.IsCompleted,
-		}
-		if err := database.DB.Create(&progress).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save progress"})
-			return
-		}
-	} else {
-		// Update existing progress record
-		progress.IsCompleted = input.IsCompleted
-		if err := database.DB.Save(&progress).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update progress"})
-			return
-		}
-	}
+	var result []CourseProgress
+	for _, course := range courses {
+		var totalLessons int64
+		var completedLessons int64
+		database.DB.Model(&models.Lesson{}).Where("course_id = ?", course.ID).Count(&totalLessons)
+		database.DB.Model(&models.Progress{}).Where(
+			"user_id = ? AND course_id = ? AND completed = ?",
+			userID, course.ID, true,
+		).Count(&completedLessons)
 
-	c.JSON(http.StatusOK, gin.H{"message": "Progress updated successfully", "progress": progress})
-}
-
-func GetStudentProgress(c *gin.Context) {
-	courseIDParam := c.Param("course_id")
-	courseID, err := strconv.Atoi(courseIDParam)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid course ID"})
-		return
-	}
-
-	studentID, _ := c.Get("user_id")
-
-	var progresses []models.Progress
-	if err := database.DB.Where("user_id = ? AND course_id = ?", studentID.(uint), courseID).Find(&progresses).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch progress"})
-		return
-	}
-
-	// Dynamic calculation for completion percentage
-	var totalLessons int64
-	database.DB.Model(&models.Lesson{}).Where("course_id = ?", courseID).Count(&totalLessons)
-
-	if totalLessons == 0 {
-		c.JSON(http.StatusOK, gin.H{
-			"progresses": progresses, 
-			"completion_percentage": 0,
-		})
-		return
-	}
-
-	completedCount := 0
-	for _, p := range progresses {
-		if p.IsCompleted {
-			completedCount++
+		if totalLessons > 0 {
+			result = append(result, CourseProgress{
+				CourseID:    course.ID,
+				CourseTitle: course.Title,
+				Total:       int(totalLessons),
+				Completed:   int(completedLessons),
+				Percent:     float64(completedLessons) / float64(totalLessons) * 100,
+			})
 		}
 	}
-
-	percentage := (completedCount * 100) / int(totalLessons)
-
-	c.JSON(http.StatusOK, gin.H{
-		"progresses":            progresses,
-		"completion_percentage": percentage,
-	})
+	c.JSON(http.StatusOK, result)
 }

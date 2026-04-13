@@ -3,12 +3,11 @@ package models
 import "gorm.io/gorm"
 
 type Course struct {
-	gorm.Model
-	Title       string `gorm:"size:255;not null" json:"title"`
-	Description string `gorm:"type:text" json:"description"`
-	TeacherID   uint   `gorm:"not null" json:"teacher_id"`
-	IsPublished bool   `gorm:"default:false" json:"is_published"`
-
-	Lessons  []Lesson `gorm:"constraint:OnDelete:CASCADE;" json:"lessons,omitempty"`
-	Quizzes  []Quiz   `gorm:"constraint:OnDelete:CASCADE;" json:"quizzes,omitempty"`
+    gorm.Model
+    Title       string   `json:"title" binding:"required"`
+    Description string   `json:"description"`
+    Category    string   `json:"category"`
+    TeacherID   uint     `json:"teacher_id"`
+    Teacher     User     `json:"teacher" gorm:"foreignKey:TeacherID"`
+    Lessons     []Lesson `json:"lessons,omitempty" gorm:"foreignKey:CourseID"`
 }

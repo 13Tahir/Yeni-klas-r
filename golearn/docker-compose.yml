@@ -1,13 +1,9 @@
-version: '3.8'
-
+version: "3.8"
 services:
-  golearn-api:
+  golearn:
     build: .
-    container_name: golearn-api
     ports:
-      - "8080:8080"
+      - "8090:8090"
     volumes:
-      - ./golearn.db:/app/golearn.db # Veritabanı verisinin kaybolmaması için volume mount
+      - ./golearn.db:/app/golearn.db
     restart: unless-stopped
-    environment:
-      - GIN_MODE=release # Gin framework'ü canlı ortama (production) uygun çalıştırıyoruz

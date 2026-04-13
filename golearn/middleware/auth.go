@@ -1,85 +1,59 @@
 package middleware
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// In a real application, use configuration or environment variables
-var jwtSecretKey = []byte("golearn_super_secret_key")
+var JWTSecret = []byte("golearn-secret-key-2026")
 
-// AuthRequired is a middleware that checks if the request has a valid JWT token
-func AuthRequired() gin.HandlerFunc {
+func GenerateToken(userID uint, role string) (string, error) {
+	claims := jwt.MapClaims{
+		"user_id": userID,
+		"role":    role,
+		"exp":     time.Now().Add(24 * time.Hour).Unix(),
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(JWTSecret)
+}
+
+func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization token required"})
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Token gerekli"})
 			c.Abort()
 			return
 		}
-
-		// Check bearer format
-		parts := strings.Split(authHeader, " ")
-		if len(parts) != 2 || parts[0] != "Bearer" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header format must be Bearer {token}"})
-			c.Abort()
-			return
-		}
-
-		tokenString := parts[1]
-
-		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-			}
-			return jwtSecretKey, nil
+		tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+		token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (interface{}, error) {
+			return JWTSecret, nil
 		})
-
 		if err != nil || !token.Valid {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Geçersiz token"})
 			c.Abort()
 			return
 		}
-
-		// Extract claims and set them in the context
-		if claims, ok := token.Claims.(jwt.MapClaims); ok {
-			// Extract user_id as float64 (JWT standard wrapper for JSON numbers), convert to uint 
-			if userIDFloat, ok := claims["user_id"].(float64); ok {
-				c.Set("user_id", uint(userIDFloat))
-			}
-			if role, ok := claims["role"].(string); ok {
-				c.Set("role", role)
-			}
-		} else {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Failed to extract claims from token"})
-			c.Abort()
-			return
-		}
-
-		// Continue down the chain
+		claims := token.Claims.(jwt.MapClaims)
+		c.Set("user_id", uint(claims["user_id"].(float64)))
+		c.Set("role", claims["role"].(string))
 		c.Next()
 	}
 }
 
-// RoleRequired restricts access based on role
-func RoleRequired(requiredRole string) gin.HandlerFunc {
+func CORSMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		role, exists := c.Get("role")
-		if !exists || role.(string) != requiredRole {
-			c.JSON(http.StatusForbidden, gin.H{"error": "Access forbidden: insufficient permissions"})
-			c.Abort()
+		c.Header("Access-Control-Allow-Origin", "*")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		if c.Request.Method == "OPTIONS" {
+			c.AbortWithStatus(204)
 			return
 		}
-
 		c.Next()
 	}
-}
-
-// TeacherOnly is a convenience wrapper for RoleRequired("teacher")
-func TeacherOnly() gin.HandlerFunc {
-	return RoleRequired("teacher")
 }

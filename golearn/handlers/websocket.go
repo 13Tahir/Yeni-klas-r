@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -10,62 +11,98 @@ import (
 )
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Allow all origins for development. Adjust for production!
-	},
+	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
-var (
-	clients   = make(map[*websocket.Conn]bool) // Connected clients
-	clientsMu sync.Mutex                       // Mutex to protect clients map
-)
+type Classroom struct {
+	clients   map[*websocket.Conn]string
+	broadcast chan Message
+	mu        sync.Mutex
+}
 
-// WsHandler handles WebSocket requests (e.g. general chat or notifications hub)
-func WsHandler(c *gin.Context) {
+type Message struct {
+	Username string `json:"username"`
+	Text     string `json:"text"`
+	Type     string `json:"type"`
+	CourseID string `json:"course_id"`
+}
+
+var classrooms = make(map[string]*Classroom)
+var classroomMu sync.Mutex
+
+func getClassroom(courseID string) *Classroom {
+	classroomMu.Lock()
+	defer classroomMu.Unlock()
+	if room, exists := classrooms[courseID]; exists {
+		return room
+	}
+	room := &Classroom{
+		clients:   make(map[*websocket.Conn]string),
+		broadcast: make(chan Message, 256),
+	}
+	classrooms[courseID] = room
+	go room.run()
+	return room
+}
+
+func (room *Classroom) run() {
+	for msg := range room.broadcast {
+		room.mu.Lock()
+		for conn := range room.clients {
+			if err := conn.WriteJSON(msg); err != nil {
+				conn.Close()
+				delete(room.clients, conn)
+			}
+		}
+		room.mu.Unlock()
+	}
+}
+
+func ClassroomWS(c *gin.Context) {
+	courseID := c.Param("courseId")
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
-		log.Println("Failed to set websocket upgrade:", err)
+		log.Println("WebSocket upgrade error:", err)
 		return
 	}
-	defer conn.Close()
+	room := getClassroom(courseID)
 
-	// Register client
-	clientsMu.Lock()
-	clients[conn] = true
-	clientsMu.Unlock()
+	// Kullanıcı adını context'ten al
+	username := "Anonim"
+	if id, exists := c.Get("user_id"); exists {
+		username = fmt.Sprintf("User_%v", id)
+	}
 
-	// Notify other users conceptually
-	BroadcastMessage([]byte(`{"system": "A new learner joined the hub!"}`))
+	room.mu.Lock()
+	room.clients[conn] = username
+	room.mu.Unlock()
 
+	// Katılma bildirimi
+	room.broadcast <- Message{
+		Username: username, Text: "sınıfa katıldı",
+		Type: "system", CourseID: courseID,
+	}
+
+	defer func() {
+		room.mu.Lock()
+		delete(room.clients, conn)
+		room.mu.Unlock()
+		room.broadcast <- Message{
+			Username: username, Text: "ayrıldı",
+			Type: "system", CourseID: courseID,
+		}
+		conn.Close()
+	}()
+
+	// Mesaj dinleme döngüsü
 	for {
-		messageType, msg, err := conn.ReadMessage()
-		if err != nil {
-			log.Println("Error reading message or client disconnected:", err)
-			clientsMu.Lock()
-			delete(clients, conn)
-			clientsMu.Unlock()
+		var msg Message
+		if err := conn.ReadJSON(&msg); err != nil {
 			break
 		}
-		
-		_ = messageType // using blank identifier since we default to TextMessage anyway
-
-		// Act as an echo/broadcast server for now
-		log.Printf("Received message: %s\n", msg)
-		BroadcastMessage(msg)
-	}
-}
-
-// BroadcastMessage sends a message payload to all connected WebSocket clients
-func BroadcastMessage(message []byte) {
-	clientsMu.Lock()
-	defer clientsMu.Unlock()
-
-	for client := range clients {
-		err := client.WriteMessage(websocket.TextMessage, message)
-		if err != nil {
-			log.Printf("Websocket sending error: %v", err)
-			client.Close()
-			delete(clients, client)
-		}
+		msg.Username = username
+		msg.Type = "chat"
+		msg.CourseID = courseID
+		room.broadcast <- msg
 	}
 }

@@ -1,0 +1,17 @@
+# Veritabanı
+golearn.db
+
+# Derlenmiş dosyalar
+*.exe
+golearn
+golearn-api
+
+# Ortam değişkenleri
+.env
+
+# Bağımlılıklar (isteğe bağlı, genellikle vendor kullanılmazsa gerek yok)
+# vendor/
+
+# OS dosyaları
+.DS_Store
+Thumbs.db
